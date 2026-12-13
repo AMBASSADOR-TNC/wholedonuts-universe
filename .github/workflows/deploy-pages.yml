@@ -1,4 +1,4 @@
- name: Deploy public Pages site
+name: Deploy public Pages site
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "pages"
+  group: pages
   cancel-in-progress: true
 
 jobs:
@@ -36,15 +36,73 @@ jobs:
           node --test tests/campaign-protocol.test.js
 
       - name: Stage public site
+        shell: bash
         run: |
+          set -euo pipefail
+
+          required_files=(
+            launch.html
+            launch.css
+            launch.js
+            launch-core.js
+            launch-config.js
+            vendor/qrcode.js
+            index.html
+            guide.html
+            ecosystem.html
+            course.html
+            course.js
+            styles.css
+            app.js
+            campaign-protocol.js
+            review-queue-manifest.js
+            storefront-config.js
+            robots.txt
+            sitemap.xml
+            CRUMB_PROTOCOL.md
+            WHOLE_DONUTS_GUIDE.md
+            PUBLIC_SYSTEM.md
+            RELEASE_NOTES.md
+            world/index.html
+            world/script.js
+            world/styles.css
+            pro/index.html
+            pro/styles.css
+          )
+
+          missing=()
+          for file in "${required_files[@]}"; do
+            if [[ ! -f "$file" ]]; then
+              missing+=("$file")
+            fi
+          done
+
+          if (( ${#missing[@]} > 0 )); then
+            printf 'Required public-site files are missing:\n' >&2
+            printf '  - %s\n' "${missing[@]}" >&2
+            exit 1
+          fi
+
+          if [[ ! -d templates ]]; then
+            echo "Required templates/ directory is missing." >&2
+            exit 1
+          fi
+
+          shopt -s nullglob
+          template_files=(templates/*.md)
+          if (( ${#template_files[@]} == 0 )); then
+            echo "No Markdown templates were found in templates/." >&2
+            exit 1
+          fi
+
           mkdir -p _site/world _site/pro _site/templates _site/vendor
           cp launch.html launch.css launch.js launch-core.js launch-config.js _site/
           cp vendor/qrcode.js _site/vendor/
-          cp index.html guide.html ecosystem.html course.html course.js styles.css app.js campaign-protocol.js review-queue-manifest.js storefront-config.js robots.txt sitemap.xml CNAME _site/
+          cp index.html guide.html ecosystem.html course.html course.js styles.css app.js campaign-protocol.js review-queue-manifest.js storefront-config.js robots.txt sitemap.xml _site/
           cp CRUMB_PROTOCOL.md WHOLE_DONUTS_GUIDE.md PUBLIC_SYSTEM.md RELEASE_NOTES.md _site/
           cp world/index.html world/script.js world/styles.css _site/world/
           cp pro/index.html pro/styles.css _site/pro/
-          cp templates/*.md _site/templates/
+          cp "${template_files[@]}" _site/templates/
           printf '%s\n' "$GITHUB_SHA" > _site/deploy-version.txt
 
       - name: Upload Pages artifact
@@ -57,16 +115,36 @@ jobs:
         uses: actions/deploy-pages@v4
 
       - name: Verify deployed revision
+        shell: bash
         env:
           EXPECTED_SHA: ${{ github.sha }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
         run: |
+          set -euo pipefail
+
+          if [[ -z "${PAGE_URL:-}" ]]; then
+            echo "GitHub Pages deployment did not return a page URL." >&2
+            exit 1
+          fi
+
+          PAGE_URL="${PAGE_URL%/}"
+
           for attempt in {1..40}; do
-            live_sha="$(curl --fail --silent --show-error --location "$PAGE_URL/deploy-version.txt" | tr -d '\r\n' || true)"
+            live_sha="$(
+              curl --fail --silent --show-error --location \
+                --connect-timeout 10 --max-time 20 \
+                "$PAGE_URL/deploy-version.txt" 2>/dev/null \
+                | tr -d '\r\n' || true
+            )"
+
             if [[ "$live_sha" == "$EXPECTED_SHA" ]]; then
+              echo "Verified deployed revision: $EXPECTED_SHA"
               exit 0
             fi
+
+            echo "Waiting for GitHub Pages to serve the expected revision (attempt $attempt/40)..."
             sleep 15
           done
-          echo "GitHub Pages did not serve the deployed revision: $EXPECTED_SHA" >&2
+
+          echo "GitHub Pages did not serve the expected revision: $EXPECTED_SHA" >&2
           exit 1
